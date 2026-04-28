@@ -1,0 +1,78 @@
+{
+  "name": "markdownview-desktop",
+  "version": "0.1.0",
+  "description": "Desktop Markdown viewer with Mermaid, PlantUML, diff, and git history",
+  "author": {
+    "name": "MarkdownView Maintainers",
+    "email": "maintainers@example.com"
+  },
+  "homepage": "https://example.com/markdownview",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.cjs",
+    "test": "vitest run",
+    "test:e2e": "npm run build:renderer && playwright test",
+    "test:watch": "vitest",
+    "build:renderer": "vite build",
+    "build": "npm run test && npm run build:renderer",
+    "dist": "npm run build && electron-builder"
+  },
+  "build": {
+    "appId": "com.markdownview.desktop",
+    "productName": "MarkdownView",
+    "afterPack": "scripts/afterPack.cjs",
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "scripts/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "mac": {
+      "target": "dmg"
+    },
+    "linux": {
+      "category": "Utility",
+      "maintainer": "MarkdownView Maintainers <maintainers@example.com>",
+      "target": [
+        "AppImage",
+        "deb"
+      ]
+    },
+    "win": {
+      "target": "nsis"
+    }
+  },
+  "dependencies": {
+    "@panzoom/panzoom": "^4.6.0",
+    "chokidar": "^4.0.3",
+    "diff": "^8.0.2",
+    "dompurify": "^3.2.6",
+    "highlight.js": "^11.11.1",
+    "marked": "^15.0.12",
+    "mermaid": "^11.12.0",
+    "plantuml-encoder": "^1.4.0",
+    "react": "^19.1.0",
+    "react-diff-viewer-continued": "^4.0.5",
+    "react-dom": "^19.1.0",
+    "simple-git": "^3.28.0"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.2.0",
+    "@playwright/test": "^1.54.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "concurrently": "^9.1.2",
+    "cross-env": "^7.0.3",
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.12",
+    "jsdom": "^26.1.0",
+    "playwright": "^1.54.2",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.3",
+    "wait-on": "^8.0.3"
+  }
+}

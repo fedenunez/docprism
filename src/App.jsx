@@ -1,0 +1,929 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import mermaid from "mermaid";
+import DOMPurify from "dompurify";
+import ReactDiffViewer from "react-diff-viewer-continued";
+import { detectDocumentType, renderDocument } from "./lib/markdown.js";
+import { shouldRefreshFromFileEvent } from "./lib/liveUpdate.js";
+import { attachDiagramZoom } from "./lib/zoom.js";
+
+const WORKING = "WORKING";
+const MERMAID_RENDER_TIMEOUT_MS = 8000;
+
+// Module-level SVG cache: source text → rendered SVG outerHTML.
+// Persists across file navigation; cleared only on app restart.
+const diagramSvgCache = new Map();
+
+// Semaphore: limit concurrent mermaid.run() calls to avoid overwhelming
+// the mermaid singleton (which uses a global ID counter and shared DOM).
+function createSemaphore(max) {
+  let active = 0;
+  const queue = [];
+  return {
+    acquire() {
+      return new Promise((resolve) => {
+        if (active < max) { active++; resolve(); return; }
+        queue.push(() => { active++; resolve(); });
+      });
+    },
+    release() {
+      active = Math.max(0, active - 1);
+      if (queue.length > 0) queue.shift()();
+    }
+  };
+}
+// Shared render semaphore: limits concurrent diagram renders regardless of kind.
+const diagramRenderSemaphore = createSemaphore(3);
+
+mermaid.initialize({
+  startOnLoad: false,
+  // "antiscript" strips <script> tags from labels (the real XSS vector) while
+  // allowing parentheses, special characters, and HTML entities that legitimate
+  // diagrams use. "strict" is too aggressive — it rejects '!' and '()' in labels.
+  securityLevel: "antiscript",
+  theme: "default"
+});
+
+function e2eLog(message) {
+  if (window.__MARKDOWNVIEW_E2E__) {
+    console.info(message);
+  }
+}
+
+async function loadRevision(filePath, revision, workingContent) {
+  if (revision === WORKING) return workingContent;
+  return window.desktopApi.getFileAtCommit(filePath, revision);
+}
+
+function collectExpandablePaths(tree, paths = new Set()) {
+  if (tree?.type === "directory") {
+    paths.add(tree.path);
+    for (const child of tree.children) {
+      collectExpandablePaths(child, paths);
+    }
+  }
+  return paths;
+}
+
+function findFirstMarkdown(tree) {
+  if (!tree) return null;
+  if (tree.type === "file") return tree.path;
+  for (const child of tree.children) {
+    const match = findFirstMarkdown(child);
+    if (match) return match;
+  }
+  return null;
+}
+
+function estimateLineRange(content, selectedText) {
+  const index = content.indexOf(selectedText);
+  if (index === -1) return {};
+  const before = content.slice(0, index);
+  const lineStart = before.split(/\r?\n/).length;
+  const lineEnd = lineStart + selectedText.split(/\r?\n/).length - 1;
+  return { lineStart, lineEnd };
+}
+
+function toSvgDataUrl(label) {
+  const escaped = String(label || "Visual selection")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540"><rect width="100%" height="100%" fill="#f8fafc"/><rect x="24" y="24" width="912" height="492" fill="none" stroke="#2563eb" stroke-width="4"/><text x="48" y="82" font-family="Arial, sans-serif" font-size="28" fill="#1f2937">${escaped}</text></svg>`;
+  return `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg)))}`;
+}
+
+function canDiffDocument(filePath) {
+  const type = detectDocumentType(filePath);
+  return type !== "image";
+}
+
+function formatCommentTimestamp(value) {
+  if (!value) return "Unknown time";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString();
+}
+
+function commentTitle(comment) {
+  if (comment.anchorType === "text") {
+    const start = comment.anchor?.lineStart;
+    const end = comment.anchor?.lineEnd;
+    if (start && end && start !== end) return `Lines ${start}-${end}`;
+    if (start) return `Line ${start}`;
+    return "Text comment";
+  }
+  return "Visual comment";
+}
+
+function renderVisualPreview(screenshotDataUrl) {
+  if (!screenshotDataUrl) return null;
+  // New format: raw SVG markup. Render inline through DOMPurify.
+  if (screenshotDataUrl.startsWith("<svg")) {
+    return (
+      <div
+        className="visual-preview"
+        dangerouslySetInnerHTML={{
+          __html: DOMPurify.sanitize(screenshotDataUrl)
+        }}
+      />
+    );
+  }
+  // Old format: data:image/svg+xml,... data URL (fallback <img> works but won't load external fonts).
+  if (screenshotDataUrl.startsWith("data:")) {
+    return <img alt="Selected visual region" src={screenshotDataUrl} />;
+  }
+  return null;
+}
+
+function commentTop(comment, index) {
+  const lineStart = comment.anchorType === "text" ? comment.anchor?.lineStart : null;
+  return lineStart ? Math.max(12, lineStart * 24) : 18 + index * 48;
+}
+
+function CommentMargin({ comments, selectedCommentId, onSelect }) {
+  if (comments.length === 0) {
+    return <aside className="comment-margin" aria-label="Comments" />;
+  }
+
+  return (
+    <aside className="comment-margin" aria-label="Comments">
+      {comments.map((comment, index) => (
+        <button
+          key={comment.id}
+          type="button"
+          className={selectedCommentId === comment.id ? "comment-bubble active" : "comment-bubble"}
+          style={{ top: `${commentTop(comment, index)}px` }}
+          title={`${commentTitle(comment)}: ${comment.comment}`}
+          onClick={() => onSelect(comment.id)}
+        >
+          {index + 1}
+        </button>
+      ))}
+    </aside>
+  );
+}
+
+function CommentDetails({ comment, draft, editing, onClose, onEdit, onDraftChange, onSave, onDelete }) {
+  if (!comment) return null;
+
+  return (
+    <section className="comment-detail-popover" aria-label="Comment details">
+      <div className="comment-detail-header">
+        <strong>{commentTitle(comment)}</strong>
+        <button type="button" onClick={onClose} aria-label="Close comment details">
+          ×
+        </button>
+      </div>
+      <dl className="comment-metadata">
+        <div>
+          <dt>Created</dt>
+          <dd>{formatCommentTimestamp(comment.createdAt)}</dd>
+        </div>
+        <div>
+          <dt>Updated</dt>
+          <dd>{formatCommentTimestamp(comment.updatedAt)}</dd>
+        </div>
+        <div>
+          <dt>Source</dt>
+          <dd>{comment.sourceVersion || "working-tree"}</dd>
+        </div>
+        <div>
+          <dt>Pane</dt>
+          <dd>{comment.pane || "preview"}</dd>
+        </div>
+      </dl>
+      {comment.anchorType === "text" ? (
+        <blockquote>{comment.anchor?.selectedText || "No selected text recorded."}</blockquote>
+      ) : (
+        renderVisualPreview(comment.anchor?.screenshotDataUrl)
+      )}
+      {editing ? (
+        <label>
+          Edit comment
+          <textarea
+            aria-label="Edit comment"
+            value={draft}
+            onChange={(event) => onDraftChange(event.target.value)}
+          />
+        </label>
+      ) : (
+        <p className="comment-detail-text">{comment.comment}</p>
+      )}
+      <div className="comment-actions">
+        {editing ? (
+          <>
+            <button type="button" onClick={onSave}>Save</button>
+            <button type="button" onClick={onEdit}>Cancel</button>
+          </>
+        ) : (
+          <>
+            <button type="button" onClick={onEdit}>Edit</button>
+            <button type="button" onClick={onDelete}>Remove</button>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function TreeNode({ node, expandedPaths, selectedFilePath, onToggle, onSelect }) {
+  if (node.type === "file") {
+    return (
+      <div className="tree-node tree-file">
+        <button
+          className={selectedFilePath === node.path ? "tree-label active" : "tree-label"}
+          onClick={() => onSelect(node.path)}
+        >
+          {node.name}
+        </button>
+      </div>
+    );
+  }
+
+  const expanded = expandedPaths.has(node.path);
+  return (
+    <div className="tree-node tree-directory">
+      <button className="tree-branch" onClick={() => onToggle(node.path)}>
+        <span className="tree-caret">{expanded ? "▾" : "▸"}</span>
+        <span>{node.name}</span>
+      </button>
+      {expanded ? (
+        <div className="tree-children">
+          {node.children.map((child) => (
+            <TreeNode
+              key={child.path}
+              node={child}
+              expandedPaths={expandedPaths}
+              selectedFilePath={selectedFilePath}
+              onToggle={onToggle}
+              onSelect={onSelect}
+            />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export default function App() {
+  const [filePath, setFilePath] = useState("");
+  const [content, setContent] = useState("");
+  const [documentType, setDocumentType] = useState("markdown");
+  const [mode, setMode] = useState("preview");
+  const [watcherId, setWatcherId] = useState(null);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [rootPath, setRootPath] = useState("");
+  const [tree, setTree] = useState(null);
+  const [expandedPaths, setExpandedPaths] = useState(() => new Set());
+  const [commits, setCommits] = useState([]);
+  const [leftRevision, setLeftRevision] = useState(WORKING);
+  const [rightRevision, setRightRevision] = useState(WORKING);
+  const [leftContent, setLeftContent] = useState("");
+  const [rightContent, setRightContent] = useState("");
+  const [status, setStatus] = useState("Open a Markdown file.");
+  const [comments, setComments] = useState([]);
+  const [selectedCommentId, setSelectedCommentId] = useState(null);
+  const [editingCommentId, setEditingCommentId] = useState(null);
+  const [editingCommentText, setEditingCommentText] = useState("");
+  const [commentTarget, setCommentTarget] = useState(null);
+  const [commentText, setCommentText] = useState("");
+  const [toast, setToast] = useState(null);
+  let toastTimer = null;
+  function showToast(message) {
+    if (toastTimer) clearTimeout(toastTimer);
+    setToast(message);
+    toastTimer = setTimeout(() => { setToast(null); toastTimer = null; }, 4000);
+  }
+  const previewRef = useRef(null);
+  const rendered = renderDocument(filePath, content);
+  const selectedComment = comments.find((comment) => comment.id === selectedCommentId) || null;
+
+  async function refreshCurrentFile(targetPath) {
+    try {
+      const updated = await window.desktopApi.readFile(targetPath);
+      setContent(updated);
+    } catch (error) {
+      setStatus(`Read failed: ${error.message}`);
+    }
+  }
+
+  async function refreshComments(targetPath = filePath) {
+    if (!targetPath) {
+      setComments([]);
+      setSelectedCommentId(null);
+      return;
+    }
+    const nextComments = await window.desktopApi.listComments(targetPath);
+    setComments(nextComments);
+    setSelectedCommentId((currentId) =>
+      nextComments.some((comment) => comment.id === currentId) ? currentId : null
+    );
+  }
+
+  async function loadFile(targetPath) {
+    try {
+      e2eLog(`loadFile:start:${targetPath}`);
+      if (watcherId !== null) {
+        await window.desktopApi.unwatchFile(watcherId);
+        setWatcherId(null);
+      }
+
+      setFilePath(targetPath);
+      const nextContent = await window.desktopApi.readFile(targetPath);
+      setContent(nextContent);
+      setDocumentType(detectDocumentType(targetPath));
+      await refreshComments(targetPath);
+      const id = await window.desktopApi.watchFile(targetPath);
+      setWatcherId(id);
+
+      const history = await window.desktopApi.listFileCommits(targetPath);
+      setCommits(history);
+      setLeftRevision(history[1]?.hash || WORKING);
+      setRightRevision(WORKING);
+      setCommentTarget(null);
+      setCommentText("");
+      setEditingCommentId(null);
+      setEditingCommentText("");
+      setStatus(`Loaded ${targetPath}`);
+      e2eLog(`loadFile:done:${targetPath}`);
+    } catch (error) {
+      setStatus(`Open failed: ${error.message}`);
+      e2eLog(`loadFile:error:${error.message}`);
+    }
+  }
+
+  async function loadPath(target) {
+    if (!target) return;
+    if (target.type === "directory") {
+      if (watcherId !== null) {
+        await window.desktopApi.unwatchFile(watcherId);
+        setWatcherId(null);
+      }
+      const nextTree = await window.desktopApi.loadTree(target.path);
+      setRootPath(target.path);
+      setTree(nextTree);
+      setExpandedPaths(collectExpandablePaths(nextTree));
+      setSidebarOpen(true);
+      const firstDocument = findFirstMarkdown(nextTree);
+      if (firstDocument) {
+        await loadFile(firstDocument);
+        setStatus(`Loaded ${firstDocument}`);
+      } else {
+        setContent("");
+        setFilePath("");
+        setCommits([]);
+        setComments([]);
+        setSelectedCommentId(null);
+        setStatus(`No supported documentation files found in ${target.path}`);
+      }
+      return;
+    }
+
+    setRootPath(pathDirname(target.path));
+    setTree(null);
+    await loadFile(target.path);
+  }
+
+  async function openTarget() {
+    try {
+      const selected = await window.desktopApi.openMarkdownFile();
+      if (!selected) return;
+      await loadPath(selected);
+    } catch (error) {
+      setStatus(`Open failed: ${error.message}`);
+    }
+  }
+
+  function captureTextSelection() {
+    if (!filePath) return;
+    const selection = window.getSelection?.();
+    const selectedText = selection?.toString().trim();
+    if (!selectedText) return;
+    const range = selection.rangeCount ? selection.getRangeAt(0) : null;
+    const rect = range?.getBoundingClientRect?.() || { left: 24, bottom: 56 };
+    setCommentTarget({
+      anchorType: "text",
+      needsConfirm: true,
+      position: { left: rect.left, top: rect.bottom + 8 },
+      anchor: {
+        selectedText,
+        ...estimateLineRange(content, selectedText)
+      }
+    });
+    setCommentText("");
+  }
+
+  function captureVisualComment(detail) {
+    if (!filePath) return;
+    setCommentTarget({
+      anchorType: "visual",
+      position: { left: 24, top: 72 },
+      anchor: {
+        // Store raw SVG markup so display can render it inline (avoids the
+        // "external resources blocked in <img>" problem with Mermaid SVGs).
+        screenshotDataUrl: detail.markup || "",
+        source: detail.source || "",
+        selection: detail.selection || {}
+      }
+    });
+    setCommentText("");
+  }
+
+  async function saveComment() {
+    if (!commentTarget || !commentText.trim()) return;
+    try {
+      await window.desktopApi.addComment({
+        sourcePath: filePath,
+        sourceType: documentType,
+        sourceVersion: mode === "diff" ? `${leftRevision}..${rightRevision}` : "working-tree",
+        pane: mode,
+        anchorType: commentTarget.anchorType,
+        anchor: commentTarget.anchor,
+        comment: commentText
+      });
+      await refreshComments(filePath);
+      setCommentTarget(null);
+      setCommentText("");
+      setStatus("Comment saved.");
+    } catch (error) {
+      setStatus(`Comment failed: ${error.message}`);
+    }
+  }
+
+  async function exportReviewComments() {
+    if (!filePath) return;
+    try {
+      const exported = await window.desktopApi.exportComments(filePath);
+      setStatus(`Comments exported to ${exported.markdownPath}`);
+      showToast(`✓ Path copied to clipboard: ${exported.markdownPath}`);
+    } catch (error) {
+      setStatus(`Export failed: ${error.message}`);
+      showToast(`Export failed: ${error.message}`);
+    }
+  }
+
+  async function clearReviewComments() {
+    if (!filePath) return;
+    try {
+      await window.desktopApi.clearComments(filePath);
+      await refreshComments(filePath);
+      setStatus("Comments cleared for this file.");
+      showToast("Comments cleared for this file.");
+    } catch (error) {
+      setStatus(`Clear failed: ${error.message}`);
+      showToast(`Clear failed: ${error.message}`);
+    }
+  }
+
+  function selectExistingComment(commentId) {
+    const comment = comments.find((item) => item.id === commentId);
+    setSelectedCommentId(commentId);
+    setEditingCommentId(null);
+    setEditingCommentText(comment?.comment || "");
+  }
+
+  function toggleEditExistingComment() {
+    if (!selectedComment) return;
+    if (editingCommentId === selectedComment.id) {
+      setEditingCommentId(null);
+      setEditingCommentText(selectedComment.comment);
+    } else {
+      setEditingCommentId(selectedComment.id);
+      setEditingCommentText(selectedComment.comment);
+    }
+  }
+
+  async function saveExistingComment() {
+    if (!selectedComment) return;
+    try {
+      await window.desktopApi.updateComment(filePath, selectedComment.id, {
+        comment: editingCommentText
+      });
+      await refreshComments(filePath);
+      setEditingCommentId(null);
+      setStatus("Comment updated.");
+    } catch (error) {
+      setStatus(`Update failed: ${error.message}`);
+    }
+  }
+
+  async function deleteExistingComment() {
+    if (!selectedComment) return;
+    try {
+      await window.desktopApi.deleteComment(filePath, selectedComment.id);
+      await refreshComments(filePath);
+      setSelectedCommentId(null);
+      setEditingCommentId(null);
+      setStatus("Comment removed.");
+    } catch (error) {
+      setStatus(`Remove failed: ${error.message}`);
+    }
+  }
+
+  useLayoutEffect(() => {
+    return () => {
+      if (watcherId !== null) {
+        window.desktopApi.unwatchFile(watcherId);
+      }
+    };
+  }, [watcherId]);
+
+  useEffect(() => {
+    const unsubscribeOpen = window.desktopApi.onPathSelected((selectedPath) => {
+      loadPath(selectedPath);
+    });
+    const unsubscribe = window.desktopApi.onMenuAction((action) => {
+      if (action === "view-preview") {
+        setMode("preview");
+      } else if (action === "view-diff") {
+        setMode("diff");
+      } else if (action === "comments-export") {
+        exportReviewComments();
+      } else if (action === "comments-clear-file") {
+        clearReviewComments();
+      }
+    });
+    window.desktopApi.notifyRendererReady();
+    return () => {
+      unsubscribeOpen();
+      unsubscribe();
+    };
+  }, [filePath]);
+
+  useEffect(() => {
+    const unsubscribeChanged = window.desktopApi.onFileChanged(async ({ filePath: changedPath }) => {
+      if (!shouldRefreshFromFileEvent(filePath, changedPath)) return;
+      await refreshCurrentFile(changedPath);
+      setStatus(`Live update: ${changedPath}`);
+    });
+    const unsubscribeDeleted = window.desktopApi.onFileDeleted(({ filePath: deletedPath }) => {
+      if (!shouldRefreshFromFileEvent(filePath, deletedPath)) return;
+      setStatus("File was deleted from disk.");
+    });
+    return () => {
+      unsubscribeChanged();
+      unsubscribeDeleted();
+    };
+  }, [filePath]);
+
+  useEffect(() => {
+    if (!previewRef.current) return undefined;
+    let cleanupZoom = () => {};
+    let active = true;
+    const previewNode = previewRef.current;
+    const renderTimers = new Set();
+    const clearRenderTimer = (timerId) => {
+      window.clearTimeout(timerId);
+      renderTimers.delete(timerId);
+    };
+    const showMermaidError = (frame, message) => {
+      console.error("Diagram render failed:", message, "kind:", frame.dataset.diagramKind);
+      frame.classList.remove("diagram-loading");
+      frame.classList.add("diagram-error");
+      frame.replaceChildren();
+      const statusNode = document.createElement("div");
+      statusNode.className = "diagram-status";
+      statusNode.textContent = `Mermaid render failed: ${message}`;
+      const retryButton = document.createElement("button");
+      retryButton.type = "button";
+      retryButton.className = "diagram-retry";
+      retryButton.dataset.mermaidRetry = "true";
+      retryButton.textContent = "Retry";
+      frame.append(statusNode, retryButton);
+    };
+    // Registry of diagram renderers keyed by data-diagram-kind.
+    // To add a new renderer: implement renderFn(source) → SVG string,
+    // then add an entry here. The cache, semaphore, and retry UI are shared.
+    const diagramRenderers = {
+      mermaid: async (source, renderNode) => {
+        await Promise.race([
+          mermaid.run({ nodes: [renderNode] }),
+          new Promise((_, reject) => {
+            const id = window.setTimeout(
+              () => reject(new Error("timed out. Click Retry to try again.")),
+              MERMAID_RENDER_TIMEOUT_MS
+            );
+            renderTimers.add(id);
+            renderNode._timeoutId = id;
+          })
+        ]);
+        clearRenderTimer(renderNode._timeoutId);
+        const svg = renderNode.querySelector("svg");
+        if (!svg) throw new Error("Mermaid did not produce SVG output");
+        return svg;
+      }
+      // plantuml: async (source, renderNode) => { /* local JAR via IPC */ }
+    };
+
+    const renderDiagramFrame = async (frame, source, kind) => {
+      if (frame.dataset.mermaidState === "rendering" || frame.dataset.mermaidState === "rendered") {
+        return;
+      }
+      const renderer = diagramRenderers[kind];
+      if (!renderer) return; // no renderer registered for this kind yet
+
+      // Cache hit: insert cached SVG immediately, skip the renderer entirely.
+      const cacheKey = `${kind}:${source}`;
+      const cached = diagramSvgCache.get(cacheKey);
+      if (cached) {
+        frame.classList.remove("diagram-loading", "diagram-error");
+        frame.dataset.mermaidState = "rendered";
+        const tmp = document.createElement("div");
+        tmp.innerHTML = cached;
+        const svgNode = tmp.firstElementChild;
+        if (svgNode) { frame.replaceChildren(svgNode); return; }
+      }
+
+      frame.dataset.mermaidState = "rendering";
+      frame.classList.add("diagram-loading");
+      frame.classList.remove("diagram-error");
+      const renderNode = document.createElement("div");
+      renderNode.className = `mermaid mermaid-source`;
+      renderNode.textContent = source;
+      frame.appendChild(renderNode);
+
+      await diagramRenderSemaphore.acquire();
+      try {
+        // Abort if the effect was cleaned up while waiting in the semaphore queue.
+        if (!active || !frame.isConnected) return;
+        const svgNode = await renderer(source, renderNode);
+        if (!active || !frame.isConnected) return;
+        frame.classList.remove("diagram-loading", "diagram-error");
+        frame.dataset.mermaidState = "rendered";
+        diagramSvgCache.set(cacheKey, svgNode.outerHTML);
+        frame.replaceChildren(svgNode);
+      } catch (error) {
+        if (!active || !frame.isConnected) return;
+        console.error("Diagram render exception:", error.message, "kind:", kind);
+        frame.dataset.mermaidState = "error";
+        showMermaidError(frame, error.message);
+      } finally {
+        diagramRenderSemaphore.release();
+      }
+    };
+    const render = async () => {
+      // Dispatch each diagram frame to the registered renderer for its kind,
+      // but skip frames that are already rendering or rendered.
+      const diagramFrames = [...previewNode.querySelectorAll(".diagram-frame[data-diagram-kind]")];
+      const jobs = diagramFrames.map((frame) => {
+        const state = frame.dataset.mermaidState;
+        if (state === "rendering" || state === "rendered") return Promise.resolve();
+        const kind = frame.dataset.diagramKind;
+        // Prefer .mermaid-source textContent (no HTML attr escaping issues)
+        // over data-diagram-source (attribute, may be truncated if source has quotes).
+        const source = frame.querySelector(".mermaid-source")?.textContent ||
+          frame.dataset.diagramSource || "";
+        if (!source) return Promise.resolve();
+        return renderDiagramFrame(frame, source, kind);
+      });
+      await Promise.allSettled(jobs);
+      if (active) {
+        cleanupZoom = attachDiagramZoom(previewNode);
+      }
+    };
+    let observerRenderQueued = false;
+    const observer = new MutationObserver((mutations) => {
+      // Only schedule render if a new .diagram-frame[data-diagram-kind] was
+      // added to the DOM (e.g. after Markdown re-render). Ignore mutations
+      // from our own renderDiagramFrame which appends .mermaid-source divs.
+      const hasNewDiagram = mutations.some((mutation) =>
+        [...mutation.addedNodes].some((node) =>
+          node.nodeType === 1 && (
+            node.matches?.(".diagram-frame[data-diagram-kind]") ||
+            node.querySelector?.(".diagram-frame[data-diagram-kind]")
+          )
+        )
+      );
+      if (!hasNewDiagram) return;
+      if (observerRenderQueued) return;
+      observerRenderQueued = true;
+      requestAnimationFrame(() => {
+        observerRenderQueued = false;
+        render();
+      });
+    });
+    const visualCommentHandler = (event) => captureVisualComment(event.detail || {});
+    const retryHandler = async (event) => {
+      const retryButton = event.target.closest("[data-mermaid-retry]");
+      if (!retryButton) return;
+      const frame = retryButton.closest(".diagram-frame");
+      const kind = frame?.dataset.diagramKind;
+      const source = frame?.querySelector(".mermaid-source")?.textContent ||
+        frame?.dataset.diagramSource || "";
+      if (!frame || !kind || !source) return;
+      cleanupZoom();
+      cleanupZoom = () => {};
+      frame.replaceChildren();
+      frame.dataset.mermaidState = "";
+      const statusNode = document.createElement("div");
+      statusNode.className = "diagram-status";
+      statusNode.textContent = "Rendering diagram...";
+      frame.appendChild(statusNode);
+      await renderDiagramFrame(frame, source, kind);
+      if (active) {
+        cleanupZoom = attachDiagramZoom(previewNode);
+      }
+    };
+    previewNode.addEventListener("viewer:visual-comment", visualCommentHandler);
+    previewNode.addEventListener("click", retryHandler);
+    observer.observe(previewNode, { childList: true });
+    render();
+
+    return () => {
+      active = false;
+      for (const timerId of renderTimers) {
+        window.clearTimeout(timerId);
+      }
+      renderTimers.clear();
+      observer.disconnect();
+      previewNode.removeEventListener("viewer:visual-comment", visualCommentHandler);
+      previewNode.removeEventListener("click", retryHandler);
+      cleanupZoom();
+    };
+  }, [rendered.html, filePath, documentType, mode, leftRevision, rightRevision]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = async () => {
+      if (!filePath) return;
+      const [left, right] = await Promise.all([
+        loadRevision(filePath, leftRevision, content),
+        loadRevision(filePath, rightRevision, content)
+      ]);
+      if (!cancelled) {
+        setLeftContent(left);
+        setRightContent(right);
+      }
+    };
+    refresh();
+    return () => {
+      cancelled = true;
+    };
+  }, [filePath, content, leftRevision, rightRevision]);
+
+  return (
+    <div className="app">
+      <header className="toolbar">
+        <button onClick={openTarget}>Open</button>
+        <button onClick={() => setSidebarOpen((value) => !value)} disabled={!tree}>
+          {sidebarOpen ? "Hide Sidebar" : "Show Sidebar"}
+        </button>
+        <button onClick={() => setMode("preview")} className={mode === "preview" ? "active" : ""}>
+          Preview
+        </button>
+        <button onClick={() => setMode("diff")} className={mode === "diff" ? "active" : ""}>
+          Diff
+        </button>
+        <button onClick={exportReviewComments} disabled={!filePath}>
+          Export Comments
+        </button>
+        <button onClick={clearReviewComments} disabled={!filePath}>
+          Clear Comments
+        </button>
+        <span className="status">{status}</span>
+      </header>
+      {toast ? <div className="toast">{toast}</div> : null}
+      <div className={sidebarOpen && tree ? "workspace with-sidebar" : "workspace"}>
+        {sidebarOpen && tree ? (
+          <aside className="sidebar">
+            <div className="sidebar-header">{rootPath}</div>
+            <div className="tree-view">
+              <TreeNode
+                node={tree}
+                expandedPaths={expandedPaths}
+                selectedFilePath={filePath}
+                onToggle={(targetPath) =>
+                  setExpandedPaths((current) => {
+                    const next = new Set(current);
+                    if (next.has(targetPath)) next.delete(targetPath);
+                    else next.add(targetPath);
+                    return next;
+                  })
+                }
+                onSelect={(targetPath) => loadFile(targetPath)}
+              />
+            </div>
+          </aside>
+        ) : null}
+        <div className="review-surface">
+          {mode === "preview" ? (
+            <main
+              className="preview"
+              ref={previewRef}
+              onMouseUp={captureTextSelection}
+              dangerouslySetInnerHTML={{ __html: rendered.html }}
+            />
+          ) : (
+            <main className="diff-mode" onMouseUp={captureTextSelection}>
+              <div className="selectors">
+                <label>
+                  Left
+                  <select value={leftRevision} onChange={(e) => setLeftRevision(e.target.value)}>
+                    <option value={WORKING}>Working Tree</option>
+                    {commits.map((commit) => (
+                      <option key={commit.hash} value={commit.hash}>
+                        {commit.hash.slice(0, 8)} {commit.message}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Right
+                  <select value={rightRevision} onChange={(e) => setRightRevision(e.target.value)}>
+                    <option value={WORKING}>Working Tree</option>
+                    {commits.map((commit) => (
+                      <option key={commit.hash} value={commit.hash}>
+                        {commit.hash.slice(0, 8)} {commit.message}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <ReactDiffViewer
+                oldValue={leftContent}
+                newValue={rightContent}
+                splitView
+                useDarkTheme={false}
+                leftTitle={leftRevision === WORKING ? "Working Tree" : leftRevision.slice(0, 8)}
+                rightTitle={rightRevision === WORKING ? "Working Tree" : rightRevision.slice(0, 8)}
+              />
+            </main>
+          )}
+          <CommentMargin
+            comments={comments}
+            selectedCommentId={selectedCommentId}
+            onSelect={selectExistingComment}
+          />
+          <CommentDetails
+            comment={selectedComment}
+            draft={editingCommentText}
+            editing={editingCommentId === selectedComment?.id}
+            onClose={() => {
+              setSelectedCommentId(null);
+              setEditingCommentId(null);
+            }}
+            onEdit={toggleEditExistingComment}
+            onDraftChange={setEditingCommentText}
+            onSave={saveExistingComment}
+            onDelete={deleteExistingComment}
+          />
+        </div>
+        {commentTarget ? (
+          <div
+            className="comment-popover"
+            style={{
+              left: `${Math.max(16, commentTarget.position?.left || 24)}px`,
+              top: `${Math.max(56, commentTarget.position?.top || 72)}px`
+            }}
+          >
+            <div className="comment-popover-title">
+              {commentTarget.anchorType === "text" ? "Text comment" : "Visual comment"}
+            </div>
+            {commentTarget.anchorType === "text" ? (
+              <blockquote>{commentTarget.anchor.selectedText}</blockquote>
+            ) : (
+              renderVisualPreview(commentTarget.anchor.screenshotDataUrl)
+            )}
+            {commentTarget.needsConfirm ? (
+              <div className="comment-actions">
+                <button
+                  type="button"
+                  onClick={() => setCommentTarget((target) => ({ ...target, needsConfirm: false }))}
+                >
+                  Add comment
+                </button>
+                <button type="button" onClick={() => setCommentTarget(null)}>
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <>
+                <label>
+                  Comment
+                  <textarea
+                    aria-label="Comment"
+                    value={commentText}
+                    onChange={(event) => setCommentText(event.target.value)}
+                  />
+                </label>
+                <div className="comment-actions">
+                  <button type="button" onClick={saveComment}>
+                    Save comment
+                  </button>
+                  <button type="button" onClick={() => setCommentTarget(null)}>
+                    Cancel
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function pathDirname(filePath) {
+  const idx = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  return idx === -1 ? "" : filePath.slice(0, idx);
+}
