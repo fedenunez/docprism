@@ -28,6 +28,8 @@
       "dist/**/*",
       "electron/**/*",
       "scripts/**/*",
+      "shared/**/*",
+      "server/**/*",
       "package.json"
     ],
     "directories": {
