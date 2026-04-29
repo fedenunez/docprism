@@ -1,12 +1,19 @@
 {
   "name": "docprism",
   "version": "0.1.0",
-  "description": "Desktop Markdown viewer with Mermaid, PlantUML, diff, and git history",
+  "description": "A documentation review tool that renders Markdown with Mermaid diagrams, inline comments, and git diff — built with Electron + React.",
   "author": {
-    "name": "DocPrism Maintainers",
-    "email": "maintainers@example.com"
+    "name": "fedenunez",
+    "email": "fedenunez@gmail.com"
   },
-  "homepage": "https://example.com/docprism",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fedenunez/docprism"
+  },
+  "homepage": "https://github.com/fedenunez/docprism#readme",
+  "bugs": {
+    "url": "https://github.com/fedenunez/docprism/issues"
+  },
   "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
