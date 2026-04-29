@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import mermaid from "mermaid";
 import DOMPurify from "dompurify";
 import ReactDiffViewer from "react-diff-viewer-continued";
@@ -140,6 +140,74 @@ function commentTop(comment, index) {
   return lineStart ? Math.max(12, lineStart * 24) : 18 + index * 48;
 }
 
+function attachCommentMarkers(previewNode, comments, selectedCommentId, onSelect) {
+  for (const el of previewNode.querySelectorAll(".comment-highlight")) {
+    const parent = el.parentNode;
+    if (parent) {
+      parent.replaceChild(document.createTextNode(el.textContent), el);
+      parent.normalize();
+    }
+  }
+
+  const targets = comments
+    .filter((c) => c.anchorType === "text" && c.anchor?.selectedText)
+    .map((c) => ({
+      id: c.id,
+      text: c.anchor.selectedText,
+      lineStart: c.anchor.lineStart,
+      comment: c.comment,
+      active: c.id === selectedCommentId
+    }));
+
+  if (targets.length === 0) return;
+
+  const remaining = new Set(targets.map((t) => t.id));
+  const positions = [];
+
+  const walker = document.createTreeWalker(previewNode, NodeFilter.SHOW_TEXT);
+  let lineCount = 0;
+
+  while (walker.nextNode() && remaining.size > 0) {
+    const node = walker.currentNode;
+    const text = node.textContent;
+    lineCount += (text.match(/\n/g) || []).length;
+
+    for (const target of targets) {
+      if (!remaining.has(target.id)) continue;
+      const idx = text.indexOf(target.text);
+      if (idx === -1) continue;
+
+      if (target.lineStart && Math.abs(lineCount - target.lineStart) > 3) continue;
+
+      remaining.delete(target.id);
+      positions.push({ node, idx, target });
+      break;
+    }
+  }
+
+  for (let i = positions.length - 1; i >= 0; i--) {
+    const { node, idx, target } = positions[i];
+    if (!node.isConnected) continue;
+    const range = document.createRange();
+    try { range.setStart(node, idx); } catch { continue; }
+    try { range.setEnd(node, idx + target.text.length); } catch { continue; }
+    const marker = document.createElement("span");
+    marker.className = "comment-highlight";
+    if (target.active) marker.classList.add("active");
+    marker.dataset.commentId = target.id;
+    marker.title = target.comment;
+    marker.addEventListener("click", (event) => {
+      event.stopPropagation();
+      onSelect(target.id);
+    });
+    try {
+      range.surroundContents(marker);
+    } catch {
+      /* sibling node was modified by a prior surroundContents */
+    }
+  }
+}
+
 function CommentMargin({ comments, selectedCommentId, onSelect }) {
   if (comments.length === 0) {
     return <aside className="comment-margin" aria-label="Comments" />;
@@ -226,14 +294,20 @@ function CommentDetails({ comment, draft, editing, onClose, onEdit, onDraftChang
   );
 }
 
-function TreeNode({ node, expandedPaths, selectedFilePath, onToggle, onSelect }) {
+function TreeNode({ node, expandedPaths, selectedFilePath, onToggle, onSelect, depth = 0 }) {
   if (node.type === "file") {
     return (
       <div className="tree-node tree-file">
         <button
           className={selectedFilePath === node.path ? "tree-label active" : "tree-label"}
+          style={{ "--tree-depth": depth }}
           onClick={() => onSelect(node.path)}
         >
+          <span className="tree-label-icon">
+            <svg viewBox="0 0 16 16" fill="currentColor" width="14" height="14">
+              <path d="M2 3.5A1.5 1.5 0 0 1 3.5 2h3l1.5 2H12a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 12 13H3.5A1.5 1.5 0 0 1 2 11.5Z"/>
+            </svg>
+          </span>
           {node.name}
         </button>
       </div>
@@ -243,8 +317,24 @@ function TreeNode({ node, expandedPaths, selectedFilePath, onToggle, onSelect })
   const expanded = expandedPaths.has(node.path);
   return (
     <div className="tree-node tree-directory">
-      <button className="tree-branch" onClick={() => onToggle(node.path)}>
-        <span className="tree-caret">{expanded ? "▾" : "▸"}</span>
+      <button
+        className="tree-branch"
+        style={{ "--tree-depth": depth }}
+        onClick={() => onToggle(node.path)}
+      >
+        <span className="tree-caret">{expanded ? "\u25BE" : "\u25B8"}</span>
+        <span className="tree-label-icon">
+          {expanded ? (
+            <svg viewBox="0 0 16 16" fill="currentColor" width="14" height="14">
+              <path d="M1.75 3A.75.75 0 0 0 1 3.75v8.5c0 .414.336.75.75.75h12.5a.75.75 0 0 0 .75-.75v3.5a.75.75 0 0 1-.75.75H1.75a.75.75 0 0 1-.75-.75V3.75Z"/>
+              <path d="M14 6v3.25a.75.75 0 0 1-.75.75H1.75a.75.75 0 0 1-.75-.75V6h13Z"/>
+            </svg>
+          ) : (
+            <svg viewBox="0 0 16 16" fill="currentColor" width="14" height="14">
+              <path d="M1.75 3A.75.75 0 0 0 1 3.75v8.5c0 .414.336.75.75.75h12.5a.75.75 0 0 0 .75-.75V3.75a.75.75 0 0 0-.75-.75H1.75Z"/>
+            </svg>
+          )}
+        </span>
         <span>{node.name}</span>
       </button>
       {expanded ? (
@@ -257,6 +347,7 @@ function TreeNode({ node, expandedPaths, selectedFilePath, onToggle, onSelect })
               selectedFilePath={selectedFilePath}
               onToggle={onToggle}
               onSelect={onSelect}
+              depth={depth + 1}
             />
           ))}
         </div>
@@ -267,6 +358,7 @@ function TreeNode({ node, expandedPaths, selectedFilePath, onToggle, onSelect })
 
 export default function App() {
   const [filePath, setFilePath] = useState("");
+  const [browserOpen, setBrowserOpen] = useState(false);
   const [content, setContent] = useState("");
   const [documentType, setDocumentType] = useState("markdown");
   const [mode, setMode] = useState("preview");
@@ -295,7 +387,8 @@ export default function App() {
     toastTimer = setTimeout(() => { setToast(null); toastTimer = null; }, 4000);
   }
   const previewRef = useRef(null);
-  const rendered = renderDocument(filePath, content);
+  const rendered = useMemo(() => renderDocument(filePath, content), [filePath, content]);
+  const previewHtml = useMemo(() => ({ __html: rendered.html }), [rendered.html]);
   const selectedComment = comments.find((comment) => comment.id === selectedCommentId) || null;
 
   async function refreshCurrentFile(targetPath) {
@@ -322,6 +415,7 @@ export default function App() {
 
   async function loadFile(targetPath) {
     try {
+      setBrowserOpen(false);
       e2eLog(`loadFile:start:${targetPath}`);
       if (watcherId !== null) {
         await window.desktopApi.unwatchFile(watcherId);
@@ -352,8 +446,46 @@ export default function App() {
     }
   }
 
+  async function loadBrowserFile(target) {
+    const targetPath = target?.path || target?.name || "";
+    try {
+      setBrowserOpen(true);
+      e2eLog(`loadBrowserFile:start:${targetPath}`);
+      if (watcherId !== null) {
+        await window.desktopApi.unwatchFile(watcherId);
+        setWatcherId(null);
+      }
+
+      setFilePath(targetPath);
+      setContent(target?.content || "");
+      setDocumentType(detectDocumentType(targetPath));
+      setTree(null);
+      setRootPath("");
+      setExpandedPaths(new Set());
+      setCommits([]);
+      setLeftRevision(WORKING);
+      setRightRevision(WORKING);
+      setComments([]);
+      setSelectedCommentId(null);
+      setCommentTarget(null);
+      setCommentText("");
+      setEditingCommentId(null);
+      setEditingCommentText("");
+      setStatus(`Opened local file ${targetPath}. Comments and diff are unavailable in browser mode.`);
+      e2eLog(`loadBrowserFile:done:${targetPath}`);
+    } catch (error) {
+      setStatus(`Open failed: ${error.message}`);
+      showToast(`Open failed: ${error.message}`);
+      e2eLog(`loadBrowserFile:error:${error.message}`);
+    }
+  }
+
   async function loadPath(target) {
     if (!target) return;
+    if (target.content != null) {
+      await loadBrowserFile(target);
+      return;
+    }
     if (target.type === "directory") {
       if (watcherId !== null) {
         await window.desktopApi.unwatchFile(watcherId);
@@ -387,15 +519,20 @@ export default function App() {
   async function openTarget() {
     try {
       const selected = await window.desktopApi.openMarkdownFile();
-      if (!selected) return;
+      if (!selected) {
+        setStatus("Open cancelled or file not found under server root.");
+        showToast("Open cancelled or file not found under server root.");
+        return;
+      }
       await loadPath(selected);
     } catch (error) {
       setStatus(`Open failed: ${error.message}`);
+      showToast(`Open failed: ${error.message}`);
     }
   }
 
   function captureTextSelection() {
-    if (!filePath) return;
+    if (!filePath || browserOpen) return;
     const selection = window.getSelection?.();
     const selectedText = selection?.toString().trim();
     if (!selectedText) return;
@@ -414,7 +551,7 @@ export default function App() {
   }
 
   function captureVisualComment(detail) {
-    if (!filePath) return;
+    if (!filePath || browserOpen) return;
     setCommentTarget({
       anchorType: "visual",
       position: { left: 24, top: 72 },
@@ -430,6 +567,10 @@ export default function App() {
   }
 
   async function saveComment() {
+    if (browserOpen) {
+      setStatus("Comments are unavailable for browser-opened files.");
+      return;
+    }
     if (!commentTarget || !commentText.trim()) return;
     try {
       await window.desktopApi.addComment({
@@ -451,7 +592,7 @@ export default function App() {
   }
 
   async function exportReviewComments() {
-    if (!filePath) return;
+    if (!filePath || browserOpen) return;
     try {
       const exported = await window.desktopApi.exportComments(filePath);
       setStatus(`Comments exported to ${exported.markdownPath}`);
@@ -463,7 +604,7 @@ export default function App() {
   }
 
   async function clearReviewComments() {
-    if (!filePath) return;
+    if (!filePath || browserOpen) return;
     try {
       await window.desktopApi.clearComments(filePath);
       await refreshComments(filePath);
@@ -494,6 +635,10 @@ export default function App() {
   }
 
   async function saveExistingComment() {
+    if (browserOpen) {
+      setStatus("Comments are unavailable for browser-opened files.");
+      return;
+    }
     if (!selectedComment) return;
     try {
       await window.desktopApi.updateComment(filePath, selectedComment.id, {
@@ -508,6 +653,10 @@ export default function App() {
   }
 
   async function deleteExistingComment() {
+    if (browserOpen) {
+      setStatus("Comments are unavailable for browser-opened files.");
+      return;
+    }
     if (!selectedComment) return;
     try {
       await window.desktopApi.deleteComment(filePath, selectedComment.id);
@@ -551,6 +700,7 @@ export default function App() {
   }, [filePath]);
 
   useEffect(() => {
+    if (browserOpen) return undefined;
     const unsubscribeChanged = window.desktopApi.onFileChanged(async ({ filePath: changedPath }) => {
       if (!shouldRefreshFromFileEvent(filePath, changedPath)) return;
       await refreshCurrentFile(changedPath);
@@ -564,7 +714,7 @@ export default function App() {
       unsubscribeChanged();
       unsubscribeDeleted();
     };
-  }, [filePath]);
+  }, [filePath, browserOpen]);
 
   useEffect(() => {
     if (!previewRef.current) return undefined;
@@ -742,7 +892,19 @@ export default function App() {
     };
   }, [rendered.html, filePath, documentType, mode, leftRevision, rightRevision]);
 
+  // Rebuild inline comment markers when comments or selection changes
   useEffect(() => {
+    if (!previewRef.current) return;
+    attachCommentMarkers(previewRef.current, comments, selectedCommentId, selectExistingComment);
+  }, [rendered.html, comments, selectedCommentId]);
+
+  useEffect(() => {
+    if (browserOpen) {
+      setCommits([]);
+      setLeftContent("");
+      setRightContent("");
+      return undefined;
+    }
     let cancelled = false;
     const refresh = async () => {
       if (!filePath) return;
@@ -759,26 +921,60 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [filePath, content, leftRevision, rightRevision]);
+  }, [filePath, content, leftRevision, rightRevision, browserOpen]);
 
   return (
     <div className="app">
       <header className="toolbar">
-        <button onClick={openTarget}>Open</button>
-        <button onClick={() => setSidebarOpen((value) => !value)} disabled={!tree}>
-          {sidebarOpen ? "Hide Sidebar" : "Show Sidebar"}
+        <button onClick={openTarget}>
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 2H12a1.5 1.5 0 0 1 1.5 1.5v5A1.5 1.5 0 0 1 12 13H3.5A1.5 1.5 0 0 1 2 11.5Z"/>
+          </svg>
+          Open
         </button>
+        <div className="toolbar-divider" />
+        <button onClick={() => setSidebarOpen((value) => !value)} disabled={!tree}>
+          {sidebarOpen ? (
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="2" y="3" width="12" height="10" rx="1.5"/>
+              <path d="M9 3v10"/>
+            </svg>
+          ) : (
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="2" y="3" width="12" height="10" rx="1.5"/>
+            </svg>
+          )}
+          Sidebar
+        </button>
+        <div className="toolbar-divider" />
         <button onClick={() => setMode("preview")} className={mode === "preview" ? "active" : ""}>
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="2" y="3" width="12" height="10" rx="1.5"/>
+            <circle cx="8" cy="8" r="2"/>
+          </svg>
           Preview
         </button>
-        <button onClick={() => setMode("diff")} className={mode === "diff" ? "active" : ""}>
+        <button onClick={() => setMode("diff")} className={mode === "diff" ? "active" : ""} disabled={browserOpen}>
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M5 8h6M8 5v6"/>
+          </svg>
           Diff
         </button>
-        <button onClick={exportReviewComments} disabled={!filePath}>
-          Export Comments
+        <div className="toolbar-divider" />
+        <button onClick={exportReviewComments} disabled={!filePath || browserOpen}>
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M12 10.5v2a1.5 1.5 0 0 1-1.5 1.5h-6A1.5 1.5 0 0 1 3 12.5v-6A1.5 1.5 0 0 1 4.5 5h1.5"/>
+            <path d="M8 3h4.5v4.5"/>
+            <path d="m7.5 8 4.5-4.5"/>
+          </svg>
+          Export
         </button>
-        <button onClick={clearReviewComments} disabled={!filePath}>
-          Clear Comments
+        <button onClick={clearReviewComments} disabled={!filePath || browserOpen}>
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 4h10M6 4V2.5A.5.5 0 0 1 6.5 2h3a.5.5 0 0 1 .5.5V4"/>
+            <path d="M5 4v8.5A1.5 1.5 0 0 0 6.5 14h3a1.5 1.5 0 0 0 1.5-1.5V4"/>
+          </svg>
+          Clear
         </button>
         <span className="status">{status}</span>
       </header>
@@ -811,7 +1007,7 @@ export default function App() {
               className="preview"
               ref={previewRef}
               onMouseUp={captureTextSelection}
-              dangerouslySetInnerHTML={{ __html: rendered.html }}
+              dangerouslySetInnerHTML={previewHtml}
             />
           ) : (
             <main className="diff-mode" onMouseUp={captureTextSelection}>

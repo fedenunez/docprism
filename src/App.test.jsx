@@ -107,6 +107,21 @@ describe("App", () => {
     expect(screen.getByDisplayValue("aaaaaaaa first")).toBeInTheDocument();
   });
 
+  it("opens a browser file directly outside the server root", async () => {
+    window.desktopApi.openMarkdownFile.mockResolvedValue({
+      name: "outside.md",
+      path: "outside.md",
+      content: "# Outside\n\nhello"
+    });
+
+    render(<App />);
+    fireEvent.click(screen.getAllByRole("button", { name: "Open" })[0]);
+
+    await waitFor(() => expect(screen.getByText("Outside")).toBeInTheDocument());
+    expect(window.desktopApi.readFile).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Diff" })).toBeDisabled();
+  });
+
   it("responds to menu file selection and diff view", async () => {
     render(<App />);
 
@@ -131,7 +146,7 @@ describe("App", () => {
     await waitFor(() => expect(window.desktopApi.loadTree).toHaveBeenCalledWith("/tmp/workspace"));
     expect(screen.getByText("workspace")).toBeInTheDocument();
     expect(screen.getByText("guide.md")).toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: "Hide Sidebar" })[0]).toBeEnabled();
+    expect(screen.getAllByRole("button", { name: "Sidebar" })[0]).toBeEnabled();
   });
 
   it("creates a persisted text comment from the current selection", async () => {

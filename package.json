@@ -11,6 +11,8 @@
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev.cjs",
+    "dev:web": "node scripts/dev-web.cjs",
+    "start": "node server/app.cjs",
     "test": "vitest run",
     "test:e2e": "npm run build:renderer && playwright test",
     "test:watch": "vitest",
@@ -51,6 +53,7 @@
     "chokidar": "^4.0.3",
     "diff": "^8.0.2",
     "dompurify": "^3.2.6",
+    "express": "^5.2.1",
     "highlight.js": "^11.11.1",
     "marked": "^15.0.12",
     "mermaid": "^11.12.0",
@@ -58,12 +61,13 @@
     "react": "^19.1.0",
     "react-diff-viewer-continued": "^4.0.5",
     "react-dom": "^19.1.0",
-    "simple-git": "^3.28.0"
+    "simple-git": "^3.28.0",
+    "ws": "^8.20.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.54.2",
     "@testing-library/jest-dom": "^6.6.3",
     "@testing-library/react": "^16.2.0",
-    "@playwright/test": "^1.54.2",
     "@vitejs/plugin-react": "^4.4.1",
     "concurrently": "^9.1.2",
     "cross-env": "^7.0.3",

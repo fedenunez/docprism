@@ -2,8 +2,8 @@ const path = require("node:path");
 const fs = require("node:fs/promises");
 const chokidar = require("chokidar");
 const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, shell } = require("electron");
-const { listCommitsForFile, getFileAtCommit } = require("./gitService.cjs");
-const { buildTree, statPath } = require("./pathService.cjs");
+const { listCommitsForFile, getFileAtCommit } = require("../shared/services/gitService.cjs");
+const { buildTree, statPath } = require("../shared/services/pathService.cjs");
 const {
   addComment,
   clearComments,
@@ -12,7 +12,7 @@ const {
   exportComments,
   listComments,
   updateComment
-} = require("./commentService.cjs");
+} = require("../shared/services/commentService.cjs");
 
 const watchers = new Map();
 const rendererReady = new Set();

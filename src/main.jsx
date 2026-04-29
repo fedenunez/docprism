@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import App from "./App.jsx";
 import "highlight.js/styles/github.css";
 import "./styles.css";
+import "./api/index.js";
 
 createRoot(document.getElementById("root")).render(
   <React.StrictMode>

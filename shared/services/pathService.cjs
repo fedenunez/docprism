@@ -75,9 +75,25 @@ function findFirstDocumentFile(tree) {
   return null;
 }
 
+async function findFileByBasename(rootDir, basename) {
+  const tree = await buildTree(rootDir);
+  function search(node) {
+    if (node.name === basename) return node.path;
+    if (node.children) {
+      for (const child of node.children) {
+        const found = search(child);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+  return search(tree);
+}
+
 module.exports = {
   buildTree,
   detectFileType,
+  findFileByBasename,
   findFirstDocumentFile,
   isSupportedDocument,
   statPath

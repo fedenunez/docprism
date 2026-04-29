@@ -73,6 +73,11 @@ export function attachDiagramZoom(rootElement) {
     scheduleFit();
 
     const wheelHandler = (event) => {
+      // In fullscreen: all wheel events zoom the diagram.
+      // Outside fullscreen: Ctrl+scroll zooms, normal scroll passes through
+      // so the document scrolls naturally.
+      const isFullscreen = document.fullscreenElement === shell;
+      if (!isFullscreen && !event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
       panzoom.zoomWithWheel(event);
     };
