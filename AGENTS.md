@@ -33,7 +33,7 @@
 - `src/App.test.jsx` uses jsdom and a mocked `window.desktopApi`; Electron IPC behavior needs service tests or Playwright coverage.
 - Service test files live alongside their source: `shared/services/commentService.test.js`, `shared/services/gitService.test.js`, `shared/services/pathService.test.js`.
 - Playwright Electron E2E tests live in `e2e/` and are configured serially (`workers: 1`, `fullyParallel: false`).
-- E2E tests rely on real Electron launch plus env hooks in `electron/main.cjs`: `MARKDOWNVIEW_E2E_OPEN_FILE` and `MARKDOWNVIEW_E2E_LOG_PATH`.
+- E2E tests rely on real Electron launch plus env hooks in `electron/main.cjs`: `DOCPRISM_E2E_OPEN_FILE` and `DOCPRISM_E2E_LOG_PATH`.
 
 ## Packaging
 

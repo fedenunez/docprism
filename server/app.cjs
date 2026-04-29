@@ -52,6 +52,6 @@ const wss = new WebSocketServer({ server, path: "/ws" });
 initWs(wss);
 
 server.listen(port, () => {
-  console.log(`MarkdownView server listening on http://localhost:${port}`);
+  console.log(`DocPrism server listening on http://localhost:${port}`);
   console.log(`Root directory: ${rootDir}`);
 });

@@ -21,7 +21,7 @@ const allowedRoots = new Set();
 let watcherIdCounter = 1;
 
 function e2eLog(message) {
-  const logPath = process.env.MARKDOWNVIEW_E2E_LOG_PATH;
+  const logPath = process.env.DOCPRISM_E2E_LOG_PATH;
   if (!logPath) {
     return;
   }
@@ -103,17 +103,17 @@ function canOpenExternally(url) {
 function showAbout(win) {
   return dialog.showMessageBox(win, {
     type: "info",
-    title: "About MarkdownView",
-    message: "MarkdownView",
+    title: "About DocPrism",
+    message: "DocPrism",
     detail:
       "Desktop Markdown viewer with Mermaid, PlantUML, syntax highlighting, diff mode, and live reload."
   });
 }
 
 async function showOpenMarkdownDialog() {
-  if (process.env.MARKDOWNVIEW_E2E_OPEN_FILE) {
-    e2eLog(`showOpenMarkdownDialog:${process.env.MARKDOWNVIEW_E2E_OPEN_FILE}`);
-    return registerAllowedPath(await statPath(process.env.MARKDOWNVIEW_E2E_OPEN_FILE));
+  if (process.env.DOCPRISM_E2E_OPEN_FILE) {
+    e2eLog(`showOpenMarkdownDialog:${process.env.DOCPRISM_E2E_OPEN_FILE}`);
+    return registerAllowedPath(await statPath(process.env.DOCPRISM_E2E_OPEN_FILE));
   }
   const result = await dialog.showOpenDialog({
     properties: ["openFile", "openDirectory"],
@@ -160,7 +160,7 @@ function buildAppMenu(win) {
           {
             label: app.name,
             submenu: [
-              { label: "About MarkdownView", click: () => showAbout(win) },
+              { label: "About DocPrism", click: () => showAbout(win) },
               { type: "separator" },
               { role: "services" },
               { type: "separator" },
@@ -236,7 +236,7 @@ function buildAppMenu(win) {
       ? [
           {
             label: "Help",
-            submenu: [{ label: "About MarkdownView", click: () => showAbout(win) }]
+            submenu: [{ label: "About DocPrism", click: () => showAbout(win) }]
           }
         ]
       : [])

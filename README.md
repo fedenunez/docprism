@@ -1,4 +1,4 @@
-# MarkdownView
+# DocPrism
 
 Desktop Markdown viewer and renderer for Linux, macOS, and Windows.
 

@@ -5,7 +5,7 @@ import { test, expect } from "@playwright/test";
 import { _electron as electron } from "playwright";
 
 test("menu Open loads the selected markdown file end to end", async () => {
-  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "markdownview-e2e-"));
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "docprism-e2e-"));
   const markdownPath = path.join(tempDir, "sample.md");
   const logPath = path.join(tempDir, "e2e.log");
   await fs.writeFile(
@@ -19,8 +19,8 @@ test("menu Open loads the selected markdown file end to end", async () => {
     cwd: process.cwd(),
     env: {
       ...process.env,
-      MARKDOWNVIEW_E2E_OPEN_FILE: markdownPath,
-      MARKDOWNVIEW_E2E_LOG_PATH: logPath
+      DOCPRISM_E2E_OPEN_FILE: markdownPath,
+      DOCPRISM_E2E_LOG_PATH: logPath
     }
   });
 

@@ -1,12 +1,12 @@
 {
-  "name": "markdownview-desktop",
+  "name": "docprism",
   "version": "0.1.0",
   "description": "Desktop Markdown viewer with Mermaid, PlantUML, diff, and git history",
   "author": {
-    "name": "MarkdownView Maintainers",
+    "name": "DocPrism Maintainers",
     "email": "maintainers@example.com"
   },
-  "homepage": "https://example.com/markdownview",
+  "homepage": "https://example.com/docprism",
   "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
@@ -21,8 +21,8 @@
     "dist": "npm run build && electron-builder"
   },
   "build": {
-    "appId": "com.markdownview.desktop",
-    "productName": "MarkdownView",
+    "appId": "com.docprism.desktop",
+    "productName": "DocPrism",
     "afterPack": "scripts/afterPack.cjs",
     "files": [
       "dist/**/*",
@@ -40,7 +40,7 @@
     },
     "linux": {
       "category": "Utility",
-      "maintainer": "MarkdownView Maintainers <maintainers@example.com>",
+      "maintainer": "DocPrism Maintainers <maintainers@example.com>",
       "target": [
         "AppImage",
         "deb"

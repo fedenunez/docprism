@@ -44,7 +44,7 @@ mermaid.initialize({
 });
 
 function e2eLog(message) {
-  if (window.__MARKDOWNVIEW_E2E__) {
+  if (window.__DOCPRISM_E2E__) {
     console.info(message);
   }
 }

@@ -5,7 +5,7 @@ import { test, expect } from "@playwright/test";
 import { _electron as electron } from "playwright";
 
 test("startup argument opens a directory and shows the markdown tree", async () => {
-  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "markdownview-cli-e2e-"));
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "docprism-cli-e2e-"));
   const docsDir = path.join(tempDir, "docs");
   const markdownPath = path.join(docsDir, "guide.md");
   await fs.mkdir(docsDir);
