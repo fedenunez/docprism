@@ -42,6 +42,54 @@
     "directories": {
       "output": "release"
     },
+    "fileAssociations": [
+      {
+        "ext": "md",
+        "name": "Markdown",
+        "description": "Markdown Document",
+        "role": "Editor",
+        "mimeType": "text/markdown"
+      },
+      {
+        "ext": "markdown",
+        "name": "Markdown",
+        "description": "Markdown Document",
+        "role": "Editor",
+        "mimeType": "text/markdown"
+      },
+      {
+        "ext": "mmd",
+        "name": "Mermaid Markdown",
+        "description": "Mermaid-flavored Markdown",
+        "role": "Editor",
+        "mimeType": "text/markdown"
+      },
+      {
+        "ext": "mermaid",
+        "name": "Mermaid Diagram",
+        "description": "Mermaid Diagram Source",
+        "role": "Editor"
+      },
+      {
+        "ext": "puml",
+        "name": "PlantUML",
+        "description": "PlantUML Diagram Source",
+        "role": "Editor"
+      },
+      {
+        "ext": "plantuml",
+        "name": "PlantUML",
+        "description": "PlantUML Diagram Source",
+        "role": "Editor"
+      },
+      {
+        "ext": "svg",
+        "name": "SVG Image",
+        "description": "SVG Vector Image",
+        "role": "Viewer",
+        "mimeType": "image/svg+xml"
+      }
+    ],
     "mac": {
       "target": "dmg"
     },

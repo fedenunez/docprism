@@ -17,7 +17,48 @@ export function attachDiagramZoom(rootElement) {
     if (frame.parentNode?.classList.contains("diagram-shell")) continue;
 
     const target = frame.querySelector("svg, img");
-    if (!target) continue;
+    const initialRawSource = frame.querySelector(".diagram-raw-source");
+
+    // Error-state frames (no SVG): add a minimal control bar with just Raw
+    if (!target) {
+      if (!initialRawSource) continue;
+      frame.querySelector(".diagram-raw-toggle")?.remove();
+
+      const shell = document.createElement("div");
+      shell.className = "diagram-shell";
+      frame.parentNode.insertBefore(shell, frame);
+      shell.appendChild(frame);
+
+      const controls = document.createElement("div");
+      controls.className = "zoom-controls";
+      controls.innerHTML = '<button type="button" data-zoom="raw" aria-label="Toggle raw source" title="Toggle raw source">Raw</button>';
+      shell.insertBefore(controls, frame);
+
+      const errorClickHandler = (event) => {
+        if (event.target.closest("button")?.getAttribute("data-zoom") !== "raw") return;
+        const rawSrc = frame.querySelector(".diagram-raw-source");
+        if (!rawSrc) return;
+        const wasShowingRaw = !rawSrc.hidden;
+        rawSrc.hidden = wasShowingRaw;
+        event.target.textContent = wasShowingRaw ? "Raw" : "Diagram";
+        for (const child of frame.children) {
+          if (child !== rawSrc) child.hidden = !wasShowingRaw;
+        }
+      };
+      controls.addEventListener("click", errorClickHandler);
+
+      cleanups.push(() => {
+        controls.removeEventListener("click", errorClickHandler);
+        controls.remove();
+        shell.parentNode?.insertBefore(frame, shell);
+        shell.remove();
+      });
+
+      continue;
+    }
+
+    // Raw source toggle is handled by the control bar; remove any floating button
+    frame.querySelector(".diagram-raw-toggle")?.remove();
 
     const shell = document.createElement("div");
     shell.className = "diagram-shell";
@@ -73,6 +114,8 @@ export function attachDiagramZoom(rootElement) {
     scheduleFit();
 
     const wheelHandler = (event) => {
+      const rawSrc = frame.querySelector(".diagram-raw-source");
+      if (rawSrc && !rawSrc.hidden) return;
       // In fullscreen: all wheel events zoom the diagram.
       // Outside fullscreen: Ctrl+scroll zooms, normal scroll passes through
       // so the document scrolls naturally.
@@ -91,6 +134,7 @@ export function attachDiagramZoom(rootElement) {
       <button type="button" data-zoom="fit" aria-label="Zoom to fit" title="Zoom to fit">Fit</button>
       <button type="button" data-zoom="fullscreen" aria-label="Fullscreen" title="Fullscreen">Fullscreen</button>
       <button type="button" data-zoom="comment" aria-label="Comment on visual region" title="Comment on visual region">Comment</button>
+      <button type="button" data-zoom="raw" aria-label="Toggle raw source" title="Toggle raw source">Raw</button>
     `;
     shell.insertBefore(controls, frame);
 
@@ -106,6 +150,16 @@ export function attachDiagramZoom(rootElement) {
         } else if (shell.requestFullscreen) {
           shell.requestFullscreen();
         }
+      }
+      if (action === "raw") {
+        const rawSrc = frame.querySelector(".diagram-raw-source");
+        if (!rawSrc) return;
+        const wasShowingRaw = !rawSrc.hidden;
+        rawSrc.hidden = wasShowingRaw;
+        target.hidden = !wasShowingRaw;
+        event.target.textContent = wasShowingRaw ? "Raw" : "Diagram";
+        if (wasShowingRaw) scheduleFit();
+        return;
       }
       if (action === "comment") {
         frame.dispatchEvent(

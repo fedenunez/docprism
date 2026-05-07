@@ -19,6 +19,7 @@ const rendererReady = new Set();
 const pendingOpenSelections = new Map();
 const allowedRoots = new Set();
 let watcherIdCounter = 1;
+let mainWindow = null;
 
 function e2eLog(message) {
   const logPath = process.env.DOCPRISM_E2E_LOG_PATH;
@@ -131,7 +132,7 @@ async function showOpenMarkdownDialog() {
 }
 
 function dispatchSelectedPath(win, payload) {
-  if (win.isDestroyed() || win.webContents.isDestroyed()) {
+  if (!isWindowReady(win)) {
     e2eLog("dispatchSelectedPath:window-destroyed");
     return;
   }
@@ -145,11 +146,31 @@ function dispatchSelectedPath(win, payload) {
   }
 }
 
+function isWindowReady(win) {
+  return !win.isDestroyed() && !win.webContents.isDestroyed();
+}
+
 function sendMenuAction(win, action) {
-  if (win.isDestroyed() || win.webContents.isDestroyed()) {
-    return;
-  }
+  if (!isWindowReady(win)) return;
   win.webContents.send("menu:action", action);
+}
+
+async function printDocument(win) {
+  if (!isWindowReady(win)) return;
+  win.webContents.print({});
+}
+
+async function saveDocumentPdf(win, outputPath) {
+  if (!isWindowReady(win)) return;
+  const targetPath = outputPath || (await dialog.showSaveDialog(win, {
+    title: "Save PDF",
+    defaultPath: "document.pdf",
+    filters: [{ name: "PDF", extensions: ["pdf"] }]
+  })).filePath;
+  if (!targetPath) return;
+  const data = await win.webContents.printToPDF({ printBackground: true });
+  await fs.writeFile(targetPath, data);
+  return targetPath;
 }
 
 function buildAppMenu(win) {
@@ -185,6 +206,16 @@ function buildAppMenu(win) {
               dispatchSelectedPath(win, selectedPath);
             }
           }
+        },
+        { type: "separator" },
+        {
+          label: "Print",
+          accelerator: "CmdOrCtrl+P",
+          click: () => printDocument(win)
+        },
+        {
+          label: "Save as PDF…",
+          click: () => saveDocumentPdf(win)
         },
         { type: "separator" },
         {
@@ -256,6 +287,7 @@ function createWindow() {
       sandbox: true
     }
   });
+  mainWindow = win;
   buildAppMenu(win);
   win.webContents.on("will-navigate", (event, url) => {
     if (isAppUrl(url)) return;
@@ -274,6 +306,7 @@ function createWindow() {
   win.on("closed", () => {
     rendererReady.delete(webContentsId);
     pendingOpenSelections.delete(webContentsId);
+    if (mainWindow === win) mainWindow = null;
   });
 
   if (process.env.VITE_DEV_SERVER_URL) {
@@ -356,17 +389,95 @@ secureHandle("git:fileAtCommit", async (_, filePath, commitHash) =>
   getFileAtCommit(assertAllowedPath(filePath), commitHash)
 );
 
-app.whenReady().then(() => {
-  const win = createWindow();
-  const startupTarget = process.argv
-    .slice(app.isPackaged ? 1 : 2)
-    .filter((arg) => arg && !arg.startsWith("-"))
-    .at(-1);
-  if (startupTarget) {
-    statPath(path.resolve(startupTarget))
-      .then((payload) => dispatchSelectedPath(win, registerAllowedPath(payload)))
-      .catch(() => {});
+secureHandle("print:print", async () => {
+  if (!mainWindow) return;
+  return printDocument(mainWindow);
+});
+
+secureHandle("print:pdf", async () => {
+  if (!mainWindow) return null;
+  return saveDocumentPdf(mainWindow);
+});
+
+function parseCliFlags(args) {
+  const savePdfIdx = args.indexOf("--save-pdf");
+  const savePdfPath = savePdfIdx !== -1 && savePdfIdx + 1 < args.length && !args[savePdfIdx + 1].startsWith("-")
+    ? path.resolve(args[savePdfIdx + 1])
+    : null;
+  return {
+    print: args.includes("--print"),
+    savePdf: savePdfPath,
+    savePdfDialog: args.includes("--save-pdf") && savePdfPath === null
+  };
+}
+
+function startupTargetFromArgs(args) {
+  return args.filter((arg) => arg && !arg.startsWith("-")).at(-1);
+}
+
+async function openStartupFile(win, filePath) {
+  try {
+    const payload = await statPath(path.resolve(filePath));
+    registerAllowedPath(payload);
+    dispatchSelectedPath(win, payload);
+  } catch {
+    // ignore invalid paths
   }
+}
+
+function scheduleCliActions(win, cliActions) {
+  if (!cliActions.print && !cliActions.savePdf && !cliActions.savePdfDialog) return;
+  ipcMain.once("renderer:render-complete", async (event) => {
+    assertTrustedSender(event);
+    if (cliActions.print) await printDocument(win);
+    if (cliActions.savePdf) await saveDocumentPdf(win, cliActions.savePdf);
+    if (cliActions.savePdfDialog) await saveDocumentPdf(win);
+    app.quit();
+  });
+}
+
+// Single instance lock — required for second-instance on Windows/Linux
+const gotTheLock = app.requestSingleInstanceLock();
+
+if (!gotTheLock) {
+  app.quit();
+} else {
+  app.on("second-instance", (_event, commandLine) => {
+    const win = mainWindow;
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.focus();
+    const extraArgs = commandLine.slice(app.isPackaged ? 1 : 2);
+    const target = startupTargetFromArgs(extraArgs);
+    if (target) openStartupFile(win, target);
+  });
+}
+
+// macOS: handle file opened from Finder (e.g. double-click or Open With)
+app.on("open-file", (event, filePath) => {
+  event.preventDefault();
+  // If app is not yet ready, defer until whenReady()
+  if (!mainWindow) {
+    app._pendingOpenFile = filePath;
+    return;
+  }
+  openStartupFile(mainWindow, filePath);
+});
+
+app.whenReady().then(() => {
+  const rawArgs = process.argv.slice(app.isPackaged ? 1 : 2);
+  const cliActions = parseCliFlags(rawArgs);
+
+  const win = createWindow();
+
+  // Handle file from CLI args, or from macOS open-file before ready
+  const cliTarget = startupTargetFromArgs(rawArgs);
+  const openFileTarget = app._pendingOpenFile;
+  delete app._pendingOpenFile;
+  const startupPath = cliTarget || openFileTarget;
+  if (startupPath) openStartupFile(win, startupPath);
+
+  scheduleCliActions(win, cliActions);
 });
 
 app.on("window-all-closed", async () => {

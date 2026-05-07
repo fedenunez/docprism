@@ -194,7 +194,19 @@ window.desktopApi = {
   onPathSelected: (cb) => {
     window._onPathSelected = cb;
     return () => { window._onPathSelected = null; };
-  }
+  },
+
+  print: () => {
+    window.print();
+  },
+
+  savePdf: () => {
+    window.print();
+    return null;
+  },
+
+  notifyFileLoaded: () => {},
+  notifyRenderComplete: () => {}
 };
 
 // Auto-load the configured root directory once React mounts and sets up the

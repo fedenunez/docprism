@@ -86,7 +86,11 @@ describe("App", () => {
         return () => {
           pathSelectedHandler = null;
         };
-      })
+      }),
+      print: vi.fn().mockResolvedValue(undefined),
+      savePdf: vi.fn().mockResolvedValue(null),
+      notifyFileLoaded: vi.fn(),
+      notifyRenderComplete: vi.fn()
     };
   });
 

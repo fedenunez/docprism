@@ -7,7 +7,7 @@ import { shouldRefreshFromFileEvent } from "./lib/liveUpdate.js";
 import { attachDiagramZoom } from "./lib/zoom.js";
 
 const WORKING = "WORKING";
-const MERMAID_RENDER_TIMEOUT_MS = 8000;
+const MERMAID_RENDER_TIMEOUT_MS = 30000;
 
 // Module-level SVG cache: source text → rendered SVG outerHTML.
 // Persists across file navigation; cleared only on app restart.
@@ -31,8 +31,10 @@ function createSemaphore(max) {
     }
   };
 }
-// Shared render semaphore: limits concurrent diagram renders regardless of kind.
-const diagramRenderSemaphore = createSemaphore(3);
+// Shared render semaphore: serialize diagram renders. Mermaid is a singleton
+// with global ID counter and shared DOM — concurrent renders interfere and
+// cause spurious failures. Retry works because it runs alone.
+const diagramRenderSemaphore = createSemaphore(1);
 
 mermaid.initialize({
   startOnLoad: false,
@@ -42,6 +44,7 @@ mermaid.initialize({
   securityLevel: "antiscript",
   theme: "default"
 });
+
 
 function e2eLog(message) {
   if (window.__DOCPRISM_E2E__) {
@@ -380,11 +383,11 @@ export default function App() {
   const [commentTarget, setCommentTarget] = useState(null);
   const [commentText, setCommentText] = useState("");
   const [toast, setToast] = useState(null);
-  let toastTimer = null;
+  const toastTimer = useRef(null);
   function showToast(message) {
-    if (toastTimer) clearTimeout(toastTimer);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
     setToast(message);
-    toastTimer = setTimeout(() => { setToast(null); toastTimer = null; }, 4000);
+    toastTimer.current = setTimeout(() => { setToast(null); toastTimer.current = null; }, 4000);
   }
   const previewRef = useRef(null);
   const rendered = useMemo(() => renderDocument(filePath, content), [filePath, content]);
@@ -439,6 +442,7 @@ export default function App() {
       setEditingCommentId(null);
       setEditingCommentText("");
       setStatus(`Loaded ${targetPath}`);
+      window.desktopApi.notifyFileLoaded();
       e2eLog(`loadFile:done:${targetPath}`);
     } catch (error) {
       setStatus(`Open failed: ${error.message}`);
@@ -603,6 +607,26 @@ export default function App() {
     }
   }
 
+  async function handlePrint() {
+    if (typeof window.desktopApi.print === "function") {
+      await window.desktopApi.print();
+    } else {
+      window.print();
+    }
+  }
+
+  async function handleSavePdf() {
+    if (typeof window.desktopApi.savePdf === "function") {
+      const savedPath = await window.desktopApi.savePdf();
+      if (savedPath) {
+        showToast(`✓ PDF saved: ${savedPath}`);
+        setStatus(`PDF saved to ${savedPath}`);
+      }
+    } else {
+      window.print();
+    }
+  }
+
   async function clearReviewComments() {
     if (!filePath || browserOpen) return;
     try {
@@ -726,10 +750,34 @@ export default function App() {
       window.clearTimeout(timerId);
       renderTimers.delete(timerId);
     };
+    const STUCK_TIMEOUT_MS = 45000;
+
+    function ensureRawToggle(frame, source) {
+      if (frame.querySelector(".diagram-raw-toggle")) return;
+      const src = source ?? frame.querySelector(".mermaid-source")?.textContent ?? frame.dataset.diagramSource ?? "";
+      const rawPre = document.createElement("pre");
+      rawPre.className = "diagram-raw-source";
+      rawPre.hidden = true;
+      const rawCode = document.createElement("code");
+      rawCode.textContent = src;
+      rawPre.appendChild(rawCode);
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "diagram-raw-toggle";
+      toggleBtn.dataset.rawToggle = "true";
+      toggleBtn.textContent = "Raw";
+      frame.appendChild(rawPre);
+      frame.appendChild(toggleBtn);
+    }
+
     const showMermaidError = (frame, message) => {
+      // Capture source before replaceChildren() wipes .mermaid-source
+      const source = frame.querySelector(".mermaid-source")?.textContent || frame.dataset.diagramSource || "";
       console.error("Diagram render failed:", message, "kind:", frame.dataset.diagramKind);
       frame.classList.remove("diagram-loading");
       frame.classList.add("diagram-error");
+      delete frame.dataset.loadingStart;
+      frame.dataset.mermaidState = "error";
       frame.replaceChildren();
       const statusNode = document.createElement("div");
       statusNode.className = "diagram-status";
@@ -740,14 +788,18 @@ export default function App() {
       retryButton.dataset.mermaidRetry = "true";
       retryButton.textContent = "Retry";
       frame.append(statusNode, retryButton);
+      ensureRawToggle(frame, source);
+      // Re-attach zoom so error frames also get a Raw button in the control bar
+      cleanupZoom = attachDiagramZoom(previewNode);
     };
     // Registry of diagram renderers keyed by data-diagram-kind.
     // To add a new renderer: implement renderFn(source) → SVG string,
     // then add an entry here. The cache, semaphore, and retry UI are shared.
     const diagramRenderers = {
       mermaid: async (source, renderNode) => {
-        await Promise.race([
-          mermaid.run({ nodes: [renderNode] }),
+        const renderId = `docprism-mmd-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const result = await Promise.race([
+          mermaid.render(renderId, source),
           new Promise((_, reject) => {
             const id = window.setTimeout(
               () => reject(new Error("timed out. Click Retry to try again.")),
@@ -758,6 +810,7 @@ export default function App() {
           })
         ]);
         clearRenderTimer(renderNode._timeoutId);
+        renderNode.innerHTML = result.svg;
         const svg = renderNode.querySelector("svg");
         if (!svg) throw new Error("Mermaid did not produce SVG output");
         return svg;
@@ -777,11 +830,16 @@ export default function App() {
       const cached = diagramSvgCache.get(cacheKey);
       if (cached) {
         frame.classList.remove("diagram-loading", "diagram-error");
+        delete frame.dataset.loadingStart;
         frame.dataset.mermaidState = "rendered";
         const tmp = document.createElement("div");
         tmp.innerHTML = cached;
         const svgNode = tmp.firstElementChild;
-        if (svgNode) { frame.replaceChildren(svgNode); return; }
+        if (svgNode) {
+          frame.replaceChildren(svgNode);
+          ensureRawToggle(frame, source);
+          return;
+        }
       }
 
       frame.dataset.mermaidState = "rendering";
@@ -794,17 +852,26 @@ export default function App() {
 
       await diagramRenderSemaphore.acquire();
       try {
-        // Abort if the effect was cleaned up while waiting in the semaphore queue.
-        if (!active || !frame.isConnected) return;
+        // If the frame got detached from the DOM (e.g. React replaced innerHTML),
+        // skip rendering. We do NOT check `!active` here — even if the effect was
+        // cleaned up (StrictMode dev double-mount, or effect re-run), the DOM
+        // still has the frame and a successful render is useful.
+        if (!frame.isConnected) return;
+        // Set loadingStart only after acquiring the semaphore — otherwise the
+        // stuckCheck would fire for diagrams still waiting in the queue.
+        frame.dataset.loadingStart = Date.now();
         const svgNode = await renderer(source, renderNode);
-        if (!active || !frame.isConnected) return;
+        if (!frame.isConnected) return;
         frame.classList.remove("diagram-loading", "diagram-error");
+        delete frame.dataset.loadingStart;
         frame.dataset.mermaidState = "rendered";
         diagramSvgCache.set(cacheKey, svgNode.outerHTML);
         frame.replaceChildren(svgNode);
+        ensureRawToggle(frame, source);
       } catch (error) {
-        if (!active || !frame.isConnected) return;
+        if (!frame.isConnected) return;
         console.error("Diagram render exception:", error.message, "kind:", kind);
+        delete frame.dataset.loadingStart;
         frame.dataset.mermaidState = "error";
         showMermaidError(frame, error.message);
       } finally {
@@ -827,9 +894,10 @@ export default function App() {
         return renderDiagramFrame(frame, source, kind);
       });
       await Promise.allSettled(jobs);
-      if (active) {
-        cleanupZoom = attachDiagramZoom(previewNode);
-      }
+      // Always attach zoom — even if the effect was cleaned up (StrictMode dev
+      // double-mount), the rendered DOM is still useful and needs controls.
+      cleanupZoom = attachDiagramZoom(previewNode);
+      if (active) window.desktopApi.notifyRenderComplete();
     };
     let observerRenderQueued = false;
     const observer = new MutationObserver((mutations) => {
@@ -853,44 +921,81 @@ export default function App() {
       });
     });
     const visualCommentHandler = (event) => captureVisualComment(event.detail || {});
-    const retryHandler = async (event) => {
+    const clickHandler = async (event) => {
       const retryButton = event.target.closest("[data-mermaid-retry]");
-      if (!retryButton) return;
-      const frame = retryButton.closest(".diagram-frame");
-      const kind = frame?.dataset.diagramKind;
-      const source = frame?.querySelector(".mermaid-source")?.textContent ||
-        frame?.dataset.diagramSource || "";
-      if (!frame || !kind || !source) return;
-      cleanupZoom();
-      cleanupZoom = () => {};
-      frame.replaceChildren();
-      frame.dataset.mermaidState = "";
-      const statusNode = document.createElement("div");
-      statusNode.className = "diagram-status";
-      statusNode.textContent = "Rendering diagram...";
-      frame.appendChild(statusNode);
-      await renderDiagramFrame(frame, source, kind);
-      if (active) {
-        cleanupZoom = attachDiagramZoom(previewNode);
+      if (retryButton) {
+        const frame = retryButton.closest(".diagram-frame");
+        const kind = frame?.dataset.diagramKind;
+        const source = frame?.querySelector(".diagram-raw-source code")?.textContent ||
+          frame?.dataset.diagramSource || "";
+        if (!frame || !kind || !source) return;
+        cleanupZoom();
+        cleanupZoom = () => {};
+        frame.replaceChildren();
+        frame.dataset.mermaidState = "";
+        delete frame.dataset.loadingStart;
+        frame.classList.remove("diagram-error");
+        const statusNode = document.createElement("div");
+        statusNode.className = "diagram-status";
+        statusNode.textContent = "Rendering diagram...";
+        frame.appendChild(statusNode);
+        await renderDiagramFrame(frame, source, kind);
+        if (active) {
+          cleanupZoom = attachDiagramZoom(previewNode);
+        }
+        return;
+      }
+      const rawToggle = event.target.closest("[data-raw-toggle]");
+      if (rawToggle) {
+        const frame = rawToggle.closest(".diagram-frame");
+        if (!frame) return;
+        const rawSource = frame.querySelector(".diagram-raw-source");
+        if (!rawSource) return;
+        const wasShowingRaw = !rawSource.hidden;
+        rawSource.hidden = wasShowingRaw;
+        rawToggle.textContent = wasShowingRaw ? "Raw" : "Diagram";
+        for (const child of frame.children) {
+          if (child !== rawSource && child !== rawToggle) {
+            child.hidden = !wasShowingRaw;
+          }
+        }
+        if (wasShowingRaw) {
+          cleanupZoom = attachDiagramZoom(previewNode);
+        }
+        return;
       }
     };
+    const stuckCheck = setInterval(() => {
+      if (!active) return;
+      const now = Date.now();
+      const stuckFrames = previewNode.querySelectorAll(".diagram-frame.diagram-loading[data-loading-start]");
+      stuckFrames.forEach((frame) => {
+        const start = parseInt(frame.dataset.loadingStart, 10);
+        if (!start || now - start < STUCK_TIMEOUT_MS) return;
+        console.error("Diagram render stuck:", frame.dataset.diagramKind, "after", now - start, "ms");
+        showMermaidError(frame, "Rendering timed out after " + Math.round((now - start) / 1000) + "s");
+      });
+    }, 5000);
     previewNode.addEventListener("viewer:visual-comment", visualCommentHandler);
-    previewNode.addEventListener("click", retryHandler);
+    previewNode.addEventListener("click", clickHandler);
     observer.observe(previewNode, { childList: true });
     render();
 
     return () => {
       active = false;
-      for (const timerId of renderTimers) {
-        window.clearTimeout(timerId);
-      }
-      renderTimers.clear();
+      clearInterval(stuckCheck);
+      // Don't cancel render timers — let them fire so mermaid timeout rejects
+      // properly. Otherwise mermaid.run() hangs forever, blocking the semaphore.
+      // The catch block guards against state changes via `if (!active)`.
       observer.disconnect();
       previewNode.removeEventListener("viewer:visual-comment", visualCommentHandler);
-      previewNode.removeEventListener("click", retryHandler);
+      previewNode.removeEventListener("click", clickHandler);
       cleanupZoom();
     };
-  }, [rendered.html, filePath, documentType, mode, leftRevision, rightRevision]);
+    // Deps: only re-render diagrams when the rendered HTML changes or mode flips.
+    // leftRevision/rightRevision change during loadFile() AFTER setContent, which
+    // would tear down mid-flight diagram renders and restart them in a bad state.
+  }, [rendered.html, mode]);
 
   // Rebuild inline comment markers when comments or selection changes
   useEffect(() => {
@@ -975,6 +1080,23 @@ export default function App() {
             <path d="M5 4v8.5A1.5 1.5 0 0 0 6.5 14h3a1.5 1.5 0 0 0 1.5-1.5V4"/>
           </svg>
           Clear
+        </button>
+        <div className="toolbar-divider" />
+        <button onClick={handlePrint} disabled={!filePath && !browserOpen}>
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M4 6V3.5A1.5 1.5 0 0 1 5.5 2h5A1.5 1.5 0 0 1 12 3.5V6"/>
+            <rect x="3" y="6" width="10" height="5" rx="1.5"/>
+            <path d="M5 11h6"/>
+          </svg>
+          Print
+        </button>
+        <button onClick={handleSavePdf} disabled={!filePath && !browserOpen}>
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M2.5 1.5v10a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-10Z"/>
+            <path d="M5.5 1.5h5v4a.5.5 0 0 1-.5.5H6a.5.5 0 0 1-.5-.5v-4Z"/>
+            <path d="M2.5 8.5h11"/>
+          </svg>
+          PDF
         </button>
         <span className="status">{status}</span>
       </header>

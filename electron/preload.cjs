@@ -40,5 +40,9 @@ contextBridge.exposeInMainWorld("desktopApi", {
     const handler = (_, payload) => cb(payload);
     ipcRenderer.on("path:selected", handler);
     return () => ipcRenderer.removeListener("path:selected", handler);
-  }
+  },
+  print: () => ipcRenderer.invoke("print:print"),
+  savePdf: () => ipcRenderer.invoke("print:pdf"),
+  notifyFileLoaded: () => ipcRenderer.send("renderer:file-loaded"),
+  notifyRenderComplete: () => ipcRenderer.send("renderer:render-complete")
 });
