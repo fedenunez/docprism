@@ -1055,7 +1055,10 @@ body,
   .comment-popover,
   .toast,
   .workspace > .sidebar,
-  .selectors {
+  .selectors,
+  .zoom-controls,
+  .diagram-raw-toggle,
+  .diagram-retry {
     display: none !important;
   }
 
@@ -1087,11 +1090,56 @@ body,
     padding: 16px;
   }
 
-  .diagram-frame {
+  /* Diagrams: show full size, no scroll, fit page width, avoid page breaks */
+  .diagram-shell {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    margin: 12px 0;
+    box-shadow: none !important;
     page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  .diagram-frame {
+    overflow: visible !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  /* Reset panzoom inline transforms so SVG renders at its natural layout,
+     scaled to the page width by the SVG width:100% override below. */
+  .diagram-frame svg,
+  .diagram-frame img {
+    transform: none !important;
+    cursor: default !important;
+    width: 100% !important;
+    height: auto !important;
+    max-width: 100% !important;
+    display: block;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  /* If the user toggled raw view, hide it for print and show the diagram */
+  .diagram-raw-source {
+    display: none !important;
+  }
+  .diagram-frame [hidden] {
+    display: revert !important;
+  }
+  .diagram-frame svg[hidden],
+  .diagram-frame img[hidden] {
+    display: block !important;
   }
 
   pre {
     page-break-inside: avoid;
+    break-inside: avoid;
   }
 }
